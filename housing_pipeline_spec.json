@@ -1,0 +1,237 @@
+{
+  "pipeline_metadata": {
+    "dataset": "raw_housing_data.csv",
+    "total_rows": 545,
+    "total_columns": 13,
+    "target_variable": "price",
+    "task_type": "regression",
+    "generated_by": "senior_data_engineer",
+    "schema": {
+      "price":            { "dtype": "int64",  "role": "target",   "description": "Property sale price in local currency" },
+      "area":             { "dtype": "int64",  "role": "feature",  "description": "Total area in square feet" },
+      "bedrooms":         { "dtype": "int64",  "role": "feature",  "description": "Number of bedrooms (1-6)" },
+      "bathrooms":        { "dtype": "int64",  "role": "feature",  "description": "Number of bathrooms (1-4)" },
+      "stories":          { "dtype": "int64",  "role": "feature",  "description": "Number of stories (1-4)" },
+      "mainroad":         { "dtype": "object", "role": "feature",  "description": "Binary yes/no — property faces main road" },
+      "guestroom":        { "dtype": "object", "role": "feature",  "description": "Binary yes/no — has guest room" },
+      "basement":         { "dtype": "object", "role": "feature",  "description": "Binary yes/no — has basement" },
+      "hotwaterheating":  { "dtype": "object", "role": "feature",  "description": "Binary yes/no — has hot water heating" },
+      "airconditioning":  { "dtype": "object", "role": "feature",  "description": "Binary yes/no — has air conditioning" },
+      "parking":          { "dtype": "int64",  "role": "feature",  "description": "Number of parking spots (0-3)" },
+      "prefarea":         { "dtype": "object", "role": "feature",  "description": "Binary yes/no — located in preferred area" },
+      "furnishingstatus": { "dtype": "object", "role": "feature",  "description": "Ordinal: furnished / semi-furnished / unfurnished" }
+    }
+  },
+  "data_quality_issues": [
+    { "issue": "No missing values detected", "severity": "none", "columns": "all", "note": "Dataset appears complete; pipeline still applies defensive null guards" },
+    { "issue": "Price outliers", "severity": "medium", "columns": ["price"], "count": 15, "note": "15 records fall outside 1.5xIQR fence; may skew regression loss" },
+    { "issue": "Area outliers", "severity": "medium", "columns": ["area"], "count": 12, "note": "12 records with extreme area values (max 16200 vs median 4600)" },
+    { "issue": "Class imbalance in binary features", "severity": "low", "columns": ["mainroad", "hotwaterheating"], "note": "mainroad=yes: 86% of rows; hotwaterheating=yes: very rare — low variance, may add noise" },
+    { "issue": "Target distribution right skew", "severity": "medium", "columns": ["price"], "note": "Price range 1.75M-13.3M with right skew; log transform recommended" },
+    { "issue": "Implicit ordinal in furnishingstatus", "severity": "low", "columns": ["furnishingstatus"], "note": "String category needs explicit ordinal mapping before use in linear or tree models" }
+  ],
+  "missing_value_strategy": {
+    "global_policy": "fail_on_unexpected_nulls",
+    "per_column": {
+      "price":            { "strategy": "drop_row",    "reason": "Target variable — imputation would corrupt labels" },
+      "area":             { "strategy": "median",      "reason": "Numeric; robust to skew" },
+      "bedrooms":         { "strategy": "median",      "reason": "Ordinal integer; mode also acceptable" },
+      "bathrooms":        { "strategy": "median",      "reason": "Ordinal integer" },
+      "stories":          { "strategy": "median",      "reason": "Ordinal integer" },
+      "mainroad":         { "strategy": "mode",        "reason": "Binary categorical; majority class fill" },
+      "guestroom":        { "strategy": "mode",        "reason": "Binary categorical" },
+      "basement":         { "strategy": "mode",        "reason": "Binary categorical" },
+      "hotwaterheating":  { "strategy": "constant",    "fill_value": "no", "reason": "Rare positive class — safer to assume absence" },
+      "airconditioning":  { "strategy": "mode",        "reason": "Binary categorical" },
+      "parking":          { "strategy": "median",      "reason": "Ordinal integer" },
+      "prefarea":         { "strategy": "mode",        "reason": "Binary categorical" },
+      "furnishingstatus": { "strategy": "mode",        "reason": "Nominal categorical" }
+    },
+    "null_indicator_columns": ["area", "bedrooms", "bathrooms"],
+    "null_indicator_note": "Add binary _was_null flag for imputed numeric columns to preserve missingness signal"
+  },
+  "outlier_handling": {
+    "detection_method": "IQR",
+    "fence_multiplier": 1.5,
+    "per_column": {
+      "price":     { "strategy": "log_transform_then_clip", "clip_percentile_lower": 1, "clip_percentile_upper": 99, "reason": "Target; do not drop — log transform compresses range, then clip residual extremes" },
+      "area":      { "strategy": "winsorize", "clip_percentile_lower": 1, "clip_percentile_upper": 99, "reason": "Continuous predictor; winsorize to preserve row count while capping extremes" },
+      "bedrooms":  { "strategy": "cap", "upper_bound": 6, "lower_bound": 1, "reason": "Valid range 1-6; values outside are data entry errors" },
+      "bathrooms": { "strategy": "cap", "upper_bound": 4, "lower_bound": 1, "reason": "Valid range 1-4 per dataset domain" },
+      "parking":   { "strategy": "cap", "upper_bound": 3, "lower_bound": 0, "reason": "Valid range 0-3" }
+    }
+  },
+  "encoding": {
+    "binary_yes_no": {
+      "columns": ["mainroad", "guestroom", "basement", "hotwaterheating", "airconditioning", "prefarea"],
+      "method": "binary_map",
+      "mapping": { "yes": 1, "no": 0 },
+      "output_dtype": "int8"
+    },
+    "ordinal": {
+      "columns": ["furnishingstatus"],
+      "method": "ordinal_map",
+      "mapping": { "unfurnished": 0, "semi-furnished": 1, "furnished": 2 },
+      "output_dtype": "int8",
+      "rationale": "Preserves natural ordering: unfurnished < semi-furnished < furnished"
+    },
+    "alternative_onehot": {
+      "columns": ["furnishingstatus"],
+      "method": "one_hot_encoding",
+      "drop": "first",
+      "use_when": "tree-free linear models where ordinality assumption should not be imposed"
+    }
+  },
+  "scaling": {
+    "standard_scaler": {
+      "columns": ["area", "price_log"],
+      "method": "StandardScaler",
+      "fit_on": "train_only",
+      "rationale": "Continuous features; required for linear and SVM models"
+    },
+    "min_max_scaler": {
+      "columns": ["bedrooms", "bathrooms", "stories", "parking"],
+      "method": "MinMaxScaler",
+      "range": [0, 1],
+      "fit_on": "train_only",
+      "rationale": "Bounded ordinal integers; MinMax preserves relative ordering within known range"
+    },
+    "no_scaling": {
+      "columns": ["mainroad", "guestroom", "basement", "hotwaterheating", "airconditioning", "prefarea", "furnishingstatus_encoded"],
+      "rationale": "Already in [0,1] or [0,2] range after encoding"
+    }
+  },
+  "feature_engineering": [
+    {
+      "name": "price_log",
+      "type": "target_transform",
+      "formula": "log1p(price)",
+      "output_column": "price_log",
+      "inverse": "expm1(price_log)",
+      "rationale": "Reduces right skew; improves residual normality for linear models; use as training target"
+    },
+    {
+      "name": "area_per_bedroom",
+      "type": "ratio",
+      "formula": "area / max(bedrooms, 1)",
+      "output_column": "area_per_bedroom",
+      "rationale": "Spatial density; highly correlated with perceived comfort and price"
+    },
+    {
+      "name": "area_per_bathroom",
+      "type": "ratio",
+      "formula": "area / max(bathrooms, 1)",
+      "output_column": "area_per_bathroom",
+      "rationale": "Bathroom density relative to total area"
+    },
+    {
+      "name": "total_rooms",
+      "type": "aggregate",
+      "formula": "bedrooms + bathrooms",
+      "output_column": "total_rooms",
+      "rationale": "Combined room count as a simple size proxy"
+    },
+    {
+      "name": "amenity_score",
+      "type": "composite_score",
+      "formula": "guestroom_enc + basement_enc + hotwaterheating_enc + airconditioning_enc",
+      "output_column": "amenity_score",
+      "range": [0, 4],
+      "rationale": "Aggregates binary amenity flags into a single comfort index; reduces dimensionality"
+    },
+    {
+      "name": "location_premium",
+      "type": "composite_score",
+      "formula": "mainroad_enc + prefarea_enc",
+      "output_column": "location_premium",
+      "range": [0, 2],
+      "rationale": "Combines location desirability signals into one feature"
+    },
+    {
+      "name": "has_parking",
+      "type": "binary_derived",
+      "formula": "int(parking > 0)",
+      "output_column": "has_parking",
+      "rationale": "Separates zero-parking from any-parking; non-linear pricing effect expected"
+    },
+    {
+      "name": "area_log",
+      "type": "log_transform",
+      "formula": "log1p(area)",
+      "output_column": "area_log",
+      "rationale": "Area is right-skewed; log variant may improve linear model fit"
+    },
+    {
+      "name": "bedroom_bathroom_ratio",
+      "type": "ratio",
+      "formula": "bedrooms / max(bathrooms, 1)",
+      "output_column": "bedroom_bathroom_ratio",
+      "rationale": "Floor plan balance; properties with more bathrooms per bedroom command premiums"
+    },
+    {
+      "name": "is_multistory",
+      "type": "binary_derived",
+      "formula": "int(stories > 1)",
+      "output_column": "is_multistory",
+      "rationale": "Binary flag; multi-floor properties may have distinct pricing dynamics"
+    },
+    {
+      "name": "area_x_furnishing",
+      "type": "interaction",
+      "formula": "area * furnishingstatus_encoded",
+      "output_column": "area_x_furnishing",
+      "rationale": "Larger furnished homes may command disproportionately higher prices"
+    },
+    {
+      "name": "area_x_prefarea",
+      "type": "interaction",
+      "formula": "area * prefarea_enc",
+      "output_column": "area_x_prefarea",
+      "rationale": "Area premium amplified in preferred locations"
+    }
+  ],
+  "date_processing": {
+    "applicable": false,
+    "note": "No date or timestamp columns present. If transaction or listing date is added in future versions, recommended steps: extract year/month/day_of_week; compute property_age = current_year - year_built; compute days_on_market; apply cyclical encoding (sin/cos) for month."
+  },
+  "validation_rules": [
+    { "rule_id": "VR-01", "column": "price",            "condition": "price > 0",                          "action": "drop_row",        "severity": "critical", "description": "Price must be strictly positive" },
+    { "rule_id": "VR-02", "column": "area",             "condition": "area >= 500 AND area <= 25000",       "action": "flag_and_review", "severity": "high",     "description": "Area in plausible square-footage range for residential property" },
+    { "rule_id": "VR-03", "column": "bedrooms",         "condition": "bedrooms >= 1 AND bedrooms <= 10",    "action": "cap_at_boundary", "severity": "medium",   "description": "Bedroom count must be in a realistic residential range" },
+    { "rule_id": "VR-04", "column": "bathrooms",        "condition": "bathrooms >= 1 AND bathrooms <= 6",   "action": "cap_at_boundary", "severity": "medium",   "description": "Bathroom count must be in a realistic residential range" },
+    { "rule_id": "VR-05", "column": "stories",          "condition": "stories >= 1 AND stories <= 10",      "action": "flag_and_review", "severity": "medium",   "description": "Story count sanity check" },
+    { "rule_id": "VR-06", "columns": ["mainroad","guestroom","basement","hotwaterheating","airconditioning","prefarea"], "condition": "value IN ('yes','no')", "action": "raise_error", "severity": "critical", "description": "Binary categoricals must only contain yes/no before encoding" },
+    { "rule_id": "VR-07", "column": "furnishingstatus", "condition": "value IN ('furnished','semi-furnished','unfurnished')", "action": "raise_error", "severity": "critical", "description": "Furnishing status must be one of three valid categories" },
+    { "rule_id": "VR-08", "column": "parking",          "condition": "parking >= 0 AND parking <= 10",      "action": "cap_at_boundary", "severity": "low",      "description": "Parking spots must be non-negative and realistic" },
+    { "rule_id": "VR-09", "type": "row_level",          "condition": "area_per_bedroom >= 100",             "action": "flag_for_review", "severity": "low",      "description": "Derived feature sanity: at least 100 sqft per bedroom expected" },
+    { "rule_id": "VR-10", "type": "dataset_level",      "condition": "null_fraction_any_column < 0.3",      "action": "warn_pipeline",   "severity": "high",     "description": "If any column exceeds 30% nulls post-ingestion, escalate before proceeding" },
+    { "rule_id": "VR-11", "type": "dataset_level",      "condition": "row_count >= 400",                    "action": "warn_pipeline",   "severity": "medium",   "description": "Minimum viable training size — warn if dataset shrinks below 400 rows after cleaning" },
+    { "rule_id": "VR-12", "type": "train_test_split",   "split_ratio": { "train": 0.75, "validation": 0.10, "test": 0.15 }, "stratify_on": null, "random_seed": 42, "shuffle": true, "description": "Reproducible split; no stratification needed for regression target" }
+  ],
+  "pipeline_execution_order": [
+    "1. Schema validation (VR-06, VR-07)",
+    "2. Null detection and imputation per missing_value_strategy",
+    "3. Outlier detection and treatment per outlier_handling",
+    "4. Domain validation rules (VR-01 through VR-05, VR-08)",
+    "5. Binary encoding of yes/no columns",
+    "6. Ordinal encoding of furnishingstatus",
+    "7. Feature engineering (all derived columns)",
+    "8. Derived feature validation (VR-09)",
+    "9. Train/validation/test split (VR-12)",
+    "10. Fit scalers on train set only",
+    "11. Apply scalers to all splits",
+    "12. Final dataset-level checks (VR-10, VR-11)",
+    "13. Serialize fitted transformers for inference reuse"
+  ],
+  "recommended_baseline_models": [
+    { "model": "Ridge Regression",        "notes": "Use price_log target; requires StandardScaler" },
+    { "model": "Random Forest Regressor", "notes": "Tree-based; tolerates unscaled features; good baseline" },
+    { "model": "XGBoost Regressor",       "notes": "Best default for tabular data of this size" },
+    { "model": "LightGBM Regressor",      "notes": "Handles categoricals natively; fast training" }
+  ],
+  "evaluation_metrics": {
+    "primary": "RMSE on original price scale after inverse log transform",
+    "secondary": ["MAE", "R2", "MAPE"],
+    "note": "Always evaluate on inverse-transformed predictions to report in interpretable price units"
+  }
+}
